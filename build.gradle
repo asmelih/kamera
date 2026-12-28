@@ -1,0 +1,7 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'com.picscan'
+    compileSdk 35
+    defaultConfig { applicationId 'com.picscan'; minSdk 29; targetSdk 34; versionCode 3; versionName '2.1' }
+}
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }

@@ -1,0 +1,166 @@
+<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10201d;color:#eef5f2;font:14px sans-serif;height:100vh;display:flex;flex-direction:column}
+#stage{flex:1;position:relative;overflow:hidden;min-height:0}
+video,#ov,#grid,#edit{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#ov,#grid{pointer-events:none}#edit{display:none;background:#10201d;touch-action:none}
+#tip{position:absolute;top:10px;left:10px;right:10px;text-align:center;font-size:20px;font-weight:700;text-shadow:0 1px 4px #000}
+.ok{color:#5dffb0}#panel{padding:6px;max-height:34vh;overflow:auto}
+.row{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin:4px 0}
+button,.b{background:#21403a;color:inherit;border:0;border-radius:8px;padding:9px 11px;font:inherit}
+.on{background:#ffcf4a;color:#10201d}#shot{background:#fff;color:#000;font-weight:700;padding:12px 30px}
+input[type=range]{width:55%}#thumbs img{height:64px;border:2px solid transparent}
+</style>
+<div id="guide" hidden style="position:fixed;inset:0;z-index:9;background:#10201d;overflow:auto;padding:18px;line-height:1.5">
+<h2>PicScan rehberi</h2>
+<h3>İlk ayar</h3><ol><li>Kamera iznini ver.</li><li>AI için aistudio.google.com adresinden API anahtarı oluştur.</li><li>"AI ayarı" bölümüne anahtarı yapıştırıp kaydet.</li></ol>
+<h3>Çekim</h3><p><b>PicScan:</b> telefonu hangi yöne oynatacağını söyler.<br><b>Referans seç:</b> fotoğrafı kameranın üstüne yerleştirir.<br><b>Pozlar:</b> kategori ve poz seç, çizgiye göre dur.<br><b>Zamanlayıcı:</b> 3 veya 10 saniye.<br><b>Otomatik çekim:</b> kadraj uygun olunca çeker.<br><b>Çoklu çekim:</b> 5 kare çeker; kaydetmek istediğine dokun, sonra "Kaydet".</p>
+<h3>Düzenleme</h3><p>"Galeriden düzenle" ile fotoğraf aç. Filtre, renk ayarı, AI düzenle ve nesne silme burada. "Kaydet" ile galeriye yazılır.</p>
+<h3>Yapay zekâ</h3><p>AI düğmeleri internet ister ve fotoğrafı Google'a gönderir. Ücretsiz kullanımda sınır vardır ve Google verileri ürünlerini geliştirmek için kullanabilir.</p>
+<button id="close" class="on">Anladım</button></div>
+<div id="stage"><video id="v" autoplay playsinline muted></video><svg id="ov"></svg><canvas id="edit"></canvas><div id="tip">Kamera açılıyor…</div></div>
+<div id="panel">
+<div id="ai" style="white-space:pre-wrap;user-select:text"></div>
+<div id="cam">
+<div class="row"><button id="coach">AI koç</button><button id="cmp">AI referansla karşılaştır</button><button id="cfg">AI ayarı</button><button id="help">Rehber</button></div>
+<div id="set" hidden><div class="row"><input id="key" type="password" placeholder="Gemini API anahtarı"><input id="model" placeholder="Model adı"><button id="keep">Anahtarı kaydet</button></div></div>
+<div class="row"><button id="scan">PicScan</button><label class="b">Referans seç<input id="ref" type="file" accept="image/*" hidden></label><button id="poseBtn">Pozlar</button><button id="clear">Rehberi kaldır</button></div>
+<div class="row" id="poses"></div>
+<div class="row">Rehber saydamlığı <input id="op" type="range" min="0.1" max="0.9" step="0.05" value="0.45"></div>
+<div class="row"><button id="timer">Zamanlayıcı: kapalı</button><button id="auto">Otomatik çekim</button><button id="burst">Çoklu çekim</button><button id="flip">Kamera çevir</button></div>
+<div class="row"><button id="shot">Çek</button><label class="b">Galeriden düzenle<input id="open" type="file" accept="image/*" hidden></label></div>
+<div class="row" id="thumbs"></div></div>
+<div id="ed" hidden>
+<div class="row"><input id="wish" placeholder="Örn. gün batımı havası ver"><button id="aiEd">AI düzenle</button></div>
+<div class="row" id="filters"></div>
+<div class="row">Parlaklık <input id="br" type="range" min="50" max="150" value="100"></div>
+<div class="row">Kontrast <input id="co" type="range" min="50" max="150" value="100"></div>
+<div class="row">Doygunluk <input id="sa" type="range" min="0" max="200" value="100"></div>
+<div class="row"><button id="enh">Otomatik iyileştir</button><button id="erase">Nesne sil (boya)</button><button id="undo">Sıfırla</button><button id="save">Kaydet</button><button id="back">Kameraya dön</button></div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),tip=$('tip'),E=$('edit'),ex=E.getContext('2d');
+let facing='environment',scan=false,auto=false,delay=0,good=0,busy=false,stream,refImg=null;
+const say=(t,ok)=>{tip.textContent=t;tip.className=ok?'ok':''};
+async function start(){
+ stream&&stream.getTracks().forEach(t=>t.stop());
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1440}}});
+ v.srcObject=stream;v.style.transform=facing=='user'?'scaleX(-1)':'';say('')}
+ catch(e){say('Kamera açılamadı. Ayarlardan kamera izni ver.')}
+}
+function grab(src,w,h,mirror){const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');
+ if(mirror){x.translate(w,0);x.scale(-1,1)}x.drawImage(src,0,0,w,h);return c}
+/* Kenar yoğunluğu: konunun yeri, yayılımı ve netlik */
+function measure(src){
+ const W=96,H=128,d=grab(src,W,H,src==v&&facing=='user').getContext('2d').getImageData(0,0,W,H).data,g=[];
+ for(let i=0;i<d.length;i+=4)g.push(d[i]*.3+d[i+1]*.59+d[i+2]*.11);
+ let s=0,sx=0,sy=0,xx=0,yy=0,sharp=0,light=0;
+ for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x,l=4*g[i]-g[i-1]-g[i+1]-g[i-W]-g[i+W],e=Math.abs(l)>18?Math.abs(l):0;
+  sharp+=l*l;light+=g[i];s+=e;sx+=e*x;sy+=e*y;xx+=e*x*x;yy+=e*y*y}
+ const n=(W-2)*(H-2),cx=sx/s,cy=sy/s;
+ return{sharp:sharp/n,light:light/n,s,x:cx/W,y:cy/H,spread:Math.sqrt(Math.max(0,xx/s-cx*cx))/W+Math.sqrt(Math.max(0,yy/s-cy*cy))/H}
+}
+setInterval(()=>{
+ if(!(scan||auto)||busy||!v.videoWidth||E.style.display=='block')return;
+ const m=measure(v),tx=[1/3,.5,2/3].reduce((a,b)=>Math.abs(b-m.x)<Math.abs(a-m.x)?b:a);
+ let dx=m.x-tx;if(facing=='user')dx=-dx;const dy=m.y-.48;let t='';
+ if(m.light<45)t='Ortam karanlık, ışığa dön';else if(m.s<3000)t='Bir konuya doğrult';
+ else if(Math.abs(dx)>.07)t=dx>0?'Sağa çevir →':'← Sola çevir';
+ else if(Math.abs(dy)>.09)t=dy>0?'Aşağı eğ ↓':'Yukarı eğ ↑';
+ else if(m.spread<.32)t='Yaklaş';else if(m.spread>.56)t='Uzaklaş';
+ good=t?0:good+1;say(t||'Kadraj uygun ✓',!t);
+ if(auto&&good>=4){good=0;shoot()}
+},400);
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const full=()=>grab(v,v.videoWidth,v.videoHeight,facing=='user');
+function store(c){const url=c.toDataURL('image/jpeg',.94);
+ if(window.Android)say(Android.save(url.split(',')[1])?'Galeriye kaydedildi':'Kaydedilemedi');
+ else{const a=document.createElement('a');a.href=url;a.download='picscan.jpg';a.click()}}
+async function countdown(){for(let i=delay;i>0;i--){say(i);await wait(1000)}}
+function thumb(c){const i=new Image();i.src=c.toDataURL('image/jpeg',.7);i.onclick=()=>edit(c);$('thumbs').append(i);return i}
+async function shoot(){if(busy||!v.videoWidth)return;busy=true;await countdown();const c=full();store(c);$('thumbs').innerHTML='';thumb(c);busy=false}
+$('shot').onclick=shoot;
+$('burst').onclick=async()=>{if(busy||!v.videoWidth)return;busy=true;await countdown();const a=[];
+ for(let i=0;i<5;i++){say('Çekiliyor '+(i+1)+'/5');const c=full();a.push({c,q:measure(c).sharp});await wait(250)}
+ const best=a.reduce((p,q)=>q.q>p.q?q:p);$('thumbs').innerHTML='';
+ a.forEach(o=>{const i=thumb(o.c);if(o==best)i.style.borderColor='#ffcf4a'});
+ say('En net kare sarı çerçeveli. Dokunup kaydet.');busy=false};
+const toggle=(id,val)=>$(id).classList.toggle('on',val);
+$('scan').onclick=()=>{scan=!scan;toggle('scan',scan);good=0;say('')};
+$('auto').onclick=()=>{auto=!auto;toggle('auto',auto);good=0;say(auto?'Kadraj uygun olunca çekilecek':'')};
+$('timer').onclick=()=>{delay={0:3,3:10,10:0}[delay];$('timer').textContent='Zamanlayıcı: '+(delay?delay+' sn':'kapalı')};
+$('flip').onclick=()=>{facing=facing=='user'?'environment':'user';start()};
+/* Rehber: referans fotoğraf veya çöp adam pozu */
+const ov=$('ov'),opac=()=>ov.style.opacity=$('op').value;$('op').oninput=opac;opac();
+$('clear').onclick=()=>{refImg=null;ov.innerHTML='';$('poses').innerHTML=''};
+const load=(input,fn)=>input.onchange=()=>{const f=input.files[0];if(!f)return;const i=new Image();i.onload=()=>fn(i);i.src=URL.createObjectURL(f);input.value=''};
+load($('ref'),i=>{refImg=i;ov.setAttribute('viewBox','0 0 '+i.width+' '+i.height);ov.innerHTML=`<image href="${i.src}" width="${i.width}" height="${i.height}"/>`});
+/* Her poz: baş x,y + çizgiler (100x160 alan) */
+const P={'Ayakta':{'Rahat':[50,22,'50,33 50,85|50,45 32,65 38,85|50,45 68,65 62,85|50,85 40,150|50,85 62,150'],'El belde':[50,22,'50,33 52,85|50,45 28,62 48,78|50,45 66,68 68,90|52,85 42,150|52,85 70,148'],'Yürüyüş':[52,22,'52,33 50,85|52,45 35,68 25,82|52,45 68,66 76,82|50,85 30,118 20,148|50,85 66,115 72,150']},
+'Oturarak':{'Sandalye':[45,45,'45,56 45,102|45,65 55,88 70,100|45,102 75,105 75,150|45,102 68,112 62,150'],'Yerde':[45,60,'45,71 40,115|45,80 25,105 20,125|45,80 62,98 68,90|40,115 70,90 85,125|40,115 72,125 95,128']},
+'Portre':{'El çenede':[50,45,'50,62 50,150|50,75 20,100 15,150|50,75 80,115 62,65'],'Omuz üstü':[58,45,'55,62 48,150|20,95 55,72 80,88']},
+'Eğlence':{'Zıplama':[50,30,'50,41 50,85|50,50 25,35 15,12|50,50 75,35 85,12|50,85 30,105 20,130|50,85 72,105 78,135'],'Zafer':[50,30,'50,41 50,90|50,52 30,72 38,90|50,52 75,55 80,28|50,90 38,150|50,90 64,150']}};
+function show(p){ov.setAttribute('viewBox','0 0 100 160');ov.innerHTML=`<g fill="none" stroke="#ffcf4a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="${p[0]}" cy="${p[1]}" r="${p[1]==45?16:11}"/>${p[2].split('|').map(l=>`<polyline points="${l}"/>`).join('')}</g>`}
+function chips(box,obj,fn){box.innerHTML='';for(const k in obj){const b=document.createElement('button');b.textContent=k;b.onclick=()=>fn(obj[k],k);box.append(b)}}
+$('poseBtn').onclick=()=>chips($('poses'),P,cat=>chips($('poses'),cat,show));
+/* Düzenleme */
+let base,orig,look='',erasing=false,mask=new Set();
+const F={'Normal':'','Siyah beyaz':'grayscale(1)','Sepya':'sepia(.8)','Sıcak':'sepia(.3) saturate(1.3)','Soğuk':'hue-rotate(12deg) saturate(.9)','Canlı':'saturate(1.5) contrast(1.1)'};
+chips($('filters'),F,f=>{look=f;render()});
+const css=()=>`brightness(${$('br').value}%) contrast(${$('co').value}%) saturate(${$('sa').value}%) ${look}`;
+function render(){ex.filter=css();ex.drawImage(base,0,0);ex.filter='none'}
+['br','co','sa'].forEach(i=>$(i).oninput=render);
+function edit(src){const k=Math.min(1,1600/Math.max(src.width,src.height));orig=grab(src,Math.round(src.width*k),Math.round(src.height*k));
+ E.width=orig.width;E.height=orig.height;E.style.display='block';ov.style.display='none';$('cam').hidden=true;$('ed').hidden=false;say('');reset()}
+function reset(){base=grab(orig,orig.width,orig.height);look='';$('br').value=$('co').value=$('sa').value=100;erasing=false;toggle('erase',false);render()}
+load($('open'),edit);$('undo').onclick=reset;$('save').onclick=()=>store(E);
+$('back').onclick=()=>{E.style.display='none';ov.style.display='';$('cam').hidden=false;$('ed').hidden=true;say('')};
+$('enh').onclick=()=>{const m=measure(base);$('br').value=Math.max(85,Math.min(135,100*125/m.light));$('co').value=112;$('sa').value=115;render()};
+$('erase').onclick=()=>{erasing=!erasing;toggle('erase',erasing);say(erasing?'Silinecek küçük nesnenin üstünü boya':'')};
+function paint(e){if(!erasing)return;const r=E.getBoundingClientRect(),k=Math.min(r.width/E.width,r.height/E.height),
+ x=(e.clientX-r.left-(r.width-E.width*k)/2)/k,y=(e.clientY-r.top-(r.height-E.height*k)/2)/k,R=14/k;
+ for(let j=Math.floor(y-R);j<y+R;j++)for(let i=Math.floor(x-R);i<x+R;i++)if(i>=0&&j>=0&&i<E.width&&j<E.height&&(i-x)**2+(j-y)**2<R*R)mask.add(j*E.width+i);
+ ex.fillStyle='rgba(255,80,80,.3)';ex.beginPath();ex.arc(x,y,R,0,7);ex.fill()}
+E.onpointerdown=e=>{E.setPointerCapture(e.pointerId);paint(e)};
+E.onpointermove=e=>{if(e.buttons)paint(e)};
+/* Boyanan alanı çevresindeki piksellerden içe doğru doldurur */
+E.onpointerup=()=>{if(!mask.size)return;const x=base.getContext('2d'),W=base.width,img=x.getImageData(0,0,W,base.height),d=img.data;
+ let left=[...mask];
+ const near=(p,skip)=>[p%W?p-1:-1,p%W<W-1?p+1:-1,p-W,p+W].filter(q=>q>=0&&q*4<d.length&&!(skip&&skip.has(q)));
+ const set=(p,n)=>{for(let c=0;c<3;c++)d[p*4+c]=n.reduce((s,q)=>s+d[q*4+c],0)/n.length};
+ const hole=new Set(mask);
+ while(left.length){const done=[];for(const p of left){const n=near(p,hole);if(n.length){set(p,n);done.push(p)}}
+  if(!done.length)break;done.forEach(p=>hole.delete(p));left=left.filter(p=>hole.has(p))}
+ for(let t=0;t<30;t++)for(const p of mask)set(p,near(p));
+ x.putImageData(img,0,0);mask.clear();render()};
+/* Gemini */
+const getv=k=>{try{return localStorage.getItem(k)||''}catch(e){return''}};
+$('key').value=getv('key');$('model').value=getv('model')||'gemini-3.8-flash';
+$('cfg').onclick=()=>$('set').hidden=!$('set').hidden;
+$('keep').onclick=()=>{localStorage.setItem('key',$('key').value.trim());localStorage.setItem('model',$('model').value.trim());$('set').hidden=true;$('ai').textContent='Kaydedildi.'};
+const part=src=>{const w=src.videoWidth||src.width,h=src.videoHeight||src.height,k=Math.min(1,1024/Math.max(w,h));
+ return{inline_data:{mime_type:'image/jpeg',data:grab(src,Math.round(w*k),Math.round(h*k),src==v&&facing=='user').toDataURL('image/jpeg',.8).split(',')[1]}}};
+let asking=false;
+async function ask(parts,json){
+ const key=$('key').value.trim(),out=$('ai');
+ if(!key){$('set').hidden=false;out.textContent='Önce "AI ayarı" bölümüne API anahtarını gir.';return}
+ if(asking)return;asking=true;out.textContent='Gemini düşünüyor…';
+ try{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent($('model').value.trim())+':generateContent',{method:'POST',
+   headers:{'Content-Type':'application/json','x-goog-api-key':key},
+   body:JSON.stringify({contents:[{parts}],generationConfig:json?{responseMimeType:'application/json'}:{}})});
+  const d=await r.json();
+  if(!r.ok)throw new Error(r.status==429?'Ücretsiz kullanım sınırı doldu, sonra tekrar dene.':d.error.message);
+  const t=d.candidates[0].content.parts.map(p=>p.text||'').join('');out.textContent=json?'':t;return t}
+ catch(e){out.textContent='AI hatası (internet, anahtar ve model adını kontrol et): '+e.message}
+ finally{asking=false}
+}
+$('coach').onclick=()=>{if(v.videoWidth)ask([{text:'Sen bir fotoğraf koçusun. Bu kamera görüntüsü için Türkçe, kısa maddelerle söyle: kadraj (telefonu hangi yöne hareket ettireyim), ışık ve sahneye uygun bir poz önerisi.'},part(v)])};
+$('cmp').onclick=()=>{if(!refImg){$('ai').textContent='Önce referans fotoğraf seç.';return}
+ if(v.videoWidth)ask([{text:'İlk görsel referans, ikincisi şu anki kamera. Aynı açı, konum ve pozu yakalamam için Türkçe en fazla 4 kısa talimat ver.'},part(refImg),part(v)])};
+$('aiEd').onclick=async()=>{const t=await ask([{text:'Bu fotoğraf için renk ayarı öner. İstek: '+($('wish').value||'doğal biçimde güzelleştir')+'. Yalnızca JSON döndür: {"br":50-150,"co":50-150,"sa":0-200,"look":"Normal|Siyah beyaz|Sepya|Sıcak|Soğuk|Canlı","note":"Türkçe tek cümle"}'},part(base)],true);
+ if(!t)return;try{const j=JSON.parse(t);['br','co','sa'].forEach(i=>$(i).value=j[i]);look=F[j.look]||'';render();$('ai').textContent=j.note}catch(e){$('ai').textContent='AI yanıtı okunamadı, tekrar dene.'}};
+$('help').onclick=()=>$('guide').hidden=false;
+$('close').onclick=()=>{$('guide').hidden=true;try{localStorage.setItem('seen','1')}catch(e){}};
+$('guide').hidden=!!getv('seen');
+start();
+</script></html>
