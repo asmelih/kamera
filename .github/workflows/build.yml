@@ -1,0 +1,20 @@
+name: APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - run: |
+          mkdir -p src/main/assets src/main/java/com/picscan
+          cp index.html src/main/assets/
+          cp MainActivity.java src/main/java/com/picscan/
+          cp AndroidManifest.xml src/main/
+          echo "android.useAndroidX=true" > gradle.properties
+          gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: PicScan-apk, path: build/outputs/apk/debug/*.apk }
